@@ -3164,7 +3164,7 @@
       <div class="logo-build" aria-label="Studio5">
         <span class="logo-panel">S</span><span class="logo-panel">T</span><span class="logo-panel">U</span><span class="logo-panel">D</span><span class="logo-panel">I</span><span class="logo-panel">O</span><span class="logo-panel accent">5</span>
       </div>
-      <div class="brand-eyebrow">Studio5 Interiors · Internal Tool · <span id="appVersionLabel">App v69</span></div>
+      <div class="brand-eyebrow">Studio5 Interiors · Internal Tool · <span id="appVersionLabel">App v70</span></div>
       <h1>Purchase Bill Ledger</h1>
     </div>
     <div style="display:flex; align-items:center; gap:8px;">
@@ -3598,6 +3598,8 @@
               <button type="button" class="glance-filter-btn" data-statusfilter="PAID" style="padding:4px 10px; font-size:11.5px; font-weight:600; border-radius:12px; border:1px solid #bbf7d0; background:#fff; color:#15803d; cursor:pointer;">🟢 Paid (<span id="qfPaidCount">0</span>)</button>
               <button type="button" class="glance-filter-btn" data-statusfilter="RETURNS" style="padding:4px 10px; font-size:11.5px; font-weight:600; border-radius:12px; border:1px solid #fde68a; background:#fff; color:#92400e; cursor:pointer;">🔄 With Returns (<span id="qfReturnsCount">0</span>)</button>
               <button type="button" class="glance-filter-btn" data-statusfilter="DUPLICATES" style="padding:4px 10px; font-size:11.5px; font-weight:600; border-radius:12px; border:1px solid #fca5a5; background:#fff; color:#991b1b; cursor:pointer;">⚠️ Duplicates (<span id="qfDuplicatesCount">0</span>)</button>
+              <button type="button" class="glance-filter-btn" data-statusfilter="ORIG_IN_HAND" style="padding:4px 10px; font-size:11.5px; font-weight:600; border-radius:12px; border:1px solid #86efac; background:#fff; color:#475569; cursor:pointer;" title="Bills whose original paper copy is with us">📄 Original In Hand (<span id="qfOrigInHandCount">0</span>)</button>
+              <button type="button" class="glance-filter-btn" data-statusfilter="ORIG_COPY_ONLY" style="padding:4px 10px; font-size:11.5px; font-weight:600; border-radius:12px; border:1px solid #fdba74; background:#fff; color:#475569; cursor:pointer;" title="Only a photo / copy uploaded — original still to be collected">📷 Copy Only (<span id="qfOrigCopyOnlyCount">0</span>)</button>
             </div>
           </div>
 
@@ -4098,6 +4100,7 @@ function esc(v) {
     ['uploaded_on','Uploaded On'],
     ['photo_link','Photo'],
     ['payment_status','Payment Status'],
+    ['original_in_hand','Original In Hand'],
     ['submitted_by_employee','Submitted By (Employee)']
   ];
 
@@ -4115,8 +4118,81 @@ function esc(v) {
     ['uploaded_on','Uploaded On'],
     ['photo_link','Photo'],
     ['payment_status','Payment Status'],
+    ['original_in_hand','Original In Hand'],
     ['submitted_by_employee','Submitted By (Employee)']
   ];
+
+  // ── Original bill in hand ─────────────────────────────────────────────────────────────
+  // 'yes' = the paper bill is with us (uploaded at the office), 'no' = only a photo / copy,
+  // '' = not recorded (bills uploaded before this was added, cash vouchers, WhatsApp uploads).
+  function originalState(r) {
+    const v = String((r && r.original_in_hand) ?? '').trim().toLowerCase();
+    if (v === 'yes' || v === 'true') return 'yes';
+    if (v === 'no' || v === 'false') return 'no';
+    return '';
+  }
+  // A tappable badge: tap to change it (e.g. when the paper bill reaches the office later).
+  function originalBadgeHtml(r, big) {
+    const st = originalState(r);
+    const who = r && r.original_in_hand_by ? ` by ${r.original_in_hand_by}` : '';
+    const when = r && r.original_in_hand_at ? ` on ${r.original_in_hand_at}` : '';
+    const fs = big ? '12px' : '10px';
+    const pad = big ? '4px 10px' : '2px 6px';
+    const attrs = `type="button" class="btn-original-toggle" data-entry-id="${esc(r && r.entry_id || '')}" data-bill-type="${esc(r && r.bill_type || '')}"`;
+    if (st === 'yes') {
+      return `<button ${attrs} title="${esc('Original paper bill is with us' + who + when + ' (tap to change)')}" style="background:#dcfce7; color:#15803d; border:1px solid #86efac; font-size:${fs}; font-weight:800; padding:${pad}; border-radius:4px; cursor:pointer; white-space:nowrap;">📄 ORIGINAL IN HAND</button>`;
+    }
+    if (st === 'no') {
+      return `<button ${attrs} title="${esc('Only a photo / copy — original not with us yet' + (who ? ' (marked' + who + when + ')' : '') + '. Tap when the original arrives.')}" style="background:#fff7ed; color:#c2410c; border:1px solid #fdba74; font-size:${fs}; font-weight:800; padding:${pad}; border-radius:4px; cursor:pointer; white-space:nowrap;">📷 COPY ONLY</button>`;
+    }
+    return `<button ${attrs} title="Not recorded whether the original bill is with us. Tap to mark it in hand." style="background:transparent; color:#94a3b8; border:1px dashed #cbd5e1; font-size:${fs}; font-weight:600; padding:${pad}; border-radius:4px; cursor:pointer; white-space:nowrap;">Original: not marked</button>`;
+  }
+  function findCachedRecord(entryId, billType) {
+    const lists = billType && recordsCache[billType] ? [recordsCache[billType]] : [recordsCache.gst || [], recordsCache.non_gst || []];
+    for (const list of lists) {
+      const hit = list.find(x => String(x.entry_id) === String(entryId));
+      if (hit) return hit;
+    }
+    return null;
+  }
+  async function toggleOriginalInHand(entryId, billType) {
+    const rec = findCachedRecord(entryId, billType);
+    if (!rec || !entryId) { alert('This bill has no ledger ID yet, so it cannot be marked. Refresh and try again.'); return; }
+    const makeInHand = originalState(rec) !== 'yes';
+    const label = `${rec.vendor_name || 'this bill'}${rec.bill_no ? ' · #' + rec.bill_no : ''}`;
+    const question = makeInHand
+      ? `Mark the ORIGINAL bill of ${label} as IN HAND (with us at the office)?`
+      : `Mark ${label} as COPY ONLY (original not with us)?`;
+    if (!confirm(question)) return;
+    try {
+      const res = await fetch(`${BACKEND_URL}/bill-original-in-hand`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-app-secret': APP_SECRET },
+        body: JSON.stringify({ entry_id: entryId, original_in_hand: makeInHand, marked_by: getEmployeeName() || '' })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.error) throw new Error(data.error || `Error ${res.status}`);
+      rec.original_in_hand = data.original_in_hand || (makeInHand ? 'yes' : 'no');
+      rec.original_in_hand_by = data.original_in_hand_by || getEmployeeName() || '';
+      rec.original_in_hand_at = data.original_in_hand_at || new Date().toLocaleString('en-IN');
+      renderTable();
+      const detailOverlay = document.getElementById('billDetailModalOverlay');
+      if (detailOverlay && detailOverlay.style.display === 'flex') openBillDetailModal(rec);
+      showCelebrationToast(makeInHand ? 'Marked: original bill in hand' : 'Marked: copy only');
+    } catch (e) {
+      alert('Could not update: ' + e.message);
+    }
+  }
+  // One listener for every badge (ledger table, smart view, bill details).
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest && e.target.closest('.btn-original-toggle');
+    if (!btn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    toggleOriginalInHand(btn.dataset.entryId, btn.dataset.billType);
+  });
+  // The tick on the review screen carries over to the next bill in the same batch (office uploads come in piles).
+  let lastOriginalInHandChoice = false;
 
   // All fields the model can fill, used in the review form (GST-only ones dimmed for non-GST bills)
   const ALL_FIELDS = [
@@ -4496,6 +4572,10 @@ function esc(v) {
         }
         const entryIdIdx = headerRow.indexOf('Entry ID');
         rec.entry_id = entryIdIdx >= 0 ? String(r[entryIdIdx] ?? '') : '';
+        const origByIdx = headerRow.indexOf('Original Marked By');
+        const origAtIdx = headerRow.indexOf('Original Marked On');
+        rec.original_in_hand_by = origByIdx >= 0 ? String(r[origByIdx] ?? '') : '';
+        rec.original_in_hand_at = origAtIdx >= 0 ? String(r[origAtIdx] ?? '') : '';
 
         // User directive: All historical bills prior to today (2026-09-10) are already paid.
         // Start tracking PAID vs DUE details strictly from today onwards.
@@ -4877,6 +4957,15 @@ function esc(v) {
             </div>
           </div>
         </div>
+        <div style="padding: 14px 16px 0;">
+          <label id="originalInHandLabel" style="display:flex; align-items:flex-start; gap:10px; cursor:pointer; padding:10px 12px; border-radius:8px; border:1.5px solid #cbd5e1; background:#fff;">
+            <input type="checkbox" id="originalInHandCheck" style="width:20px; height:20px; margin-top:1px; accent-color:#15803d; flex-shrink:0;">
+            <span>
+              <span style="font-size:13px; font-weight:800; color:#0f172a;">📄 Uploaded at office — original bill in hand</span><br>
+              <span style="font-size:11.5px; color:#64748b;">Tick if the paper bill is with us. Leave unticked if you only have a photo / copy (it will show as <b>Copy only</b> until the original arrives).</span>
+            </span>
+          </label>
+        </div>
         ${dup ? `
         <div style="padding: 14px 16px 0; font-size: 13px;">
           <label style="display:flex; align-items:flex-start; gap:8px; cursor:pointer; color: var(--danger); font-weight:600;">
@@ -4893,6 +4982,18 @@ function esc(v) {
 
     const saveBtn = document.getElementById('saveBtn');
     const checkbox = document.getElementById('dupConfirmCheck');
+    const originalCheck = document.getElementById('originalInHandCheck');
+    const originalLabel = document.getElementById('originalInHandLabel');
+    function paintOriginalCheck() {
+      if (!originalCheck || !originalLabel) return;
+      originalLabel.style.borderColor = originalCheck.checked ? '#16a34a' : '#cbd5e1';
+      originalLabel.style.background = originalCheck.checked ? '#f0fdf4' : '#fff';
+    }
+    if (originalCheck) {
+      originalCheck.checked = lastOriginalInHandChoice;
+      originalCheck.addEventListener('change', () => { lastOriginalInHandChoice = originalCheck.checked; paintOriginalCheck(); });
+      paintOriginalCheck();
+    }
 
     function refreshSaveEnabled() {
       const paymentOk = !!extracted.payment_status;
@@ -5123,7 +5224,8 @@ function esc(v) {
         paid_by: paidBy,
         payment_mode: constructedPaymentMode,
         items: extracted.items || [],
-        price_alerts: extracted.price_alerts || []
+        price_alerts: extracted.price_alerts || [],
+        original_in_hand: !!(originalCheck && originalCheck.checked)
       }));
     };
 
@@ -5268,6 +5370,9 @@ function esc(v) {
     }
     if (extraMeta && Array.isArray(extraMeta.price_alerts)) {
       record.price_alerts = extraMeta.price_alerts;
+    }
+    if (extraMeta && typeof extraMeta.original_in_hand === 'boolean') {
+      record.original_in_hand = extraMeta.original_in_hand;
     }
 
     const thisIndex = queueIndex;
@@ -5555,6 +5660,10 @@ function esc(v) {
         if (!hasReturn) return false;
       } else if (ledgerStatusFilter === 'DUPLICATES') {
         if (!isDuplicateBill(r)) return false;
+      } else if (ledgerStatusFilter === 'ORIG_IN_HAND') {
+        if (originalState(r) !== 'yes') return false;
+      } else if (ledgerStatusFilter === 'ORIG_COPY_ONLY') {
+        if (originalState(r) !== 'no') return false;
       }
       // 4. Search query
       if (ledgerSearchQuery) {
@@ -5683,6 +5792,10 @@ function esc(v) {
     if (qfDue) qfDue.textContent = dueCount;
     if (qfPaid) qfPaid.textContent = paidCount;
     if (qfReturns) qfReturns.textContent = returnsCount;
+    const qfOrigIn = document.getElementById('qfOrigInHandCount');
+    const qfOrigCopy = document.getElementById('qfOrigCopyOnlyCount');
+    if (qfOrigIn) qfOrigIn.textContent = allFiltered.filter(r => originalState(r) === 'yes').length;
+    if (qfOrigCopy) qfOrigCopy.textContent = allFiltered.filter(r => originalState(r) === 'no').length;
     if (qfDuplicates) {
       const allRecords = [...(recordsCache.gst || []), ...(recordsCache.non_gst || [])];
       const dupCount = allRecords.filter(r => isDuplicateBill(r)).length;
@@ -5813,6 +5926,15 @@ function esc(v) {
             ${r.payment_status === 'paid' ? 'PAID' : 'DUE / UNPAID'}
           </span>
         </div>
+      </div>
+
+      <div style="border:1px solid ${originalState(r) === 'yes' ? '#86efac' : originalState(r) === 'no' ? '#fdba74' : '#e2e8f0'}; background:${originalState(r) === 'yes' ? '#f0fdf4' : originalState(r) === 'no' ? '#fff7ed' : '#f8fafc'}; border-radius:8px; padding:10px 14px; margin-bottom:12px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+        <div>
+          <div style="font-size:11px; font-weight:700; color:#475569; text-transform:uppercase;">Original Bill</div>
+          <div style="font-size:13.5px; font-weight:800; color:#0f172a;">${originalState(r) === 'yes' ? '📄 In hand (with us)' : originalState(r) === 'no' ? '📷 Copy only — original not with us' : 'Not recorded'}</div>
+          ${r.original_in_hand_by || r.original_in_hand_at ? `<div style="font-size:11px; color:#64748b;">Marked${r.original_in_hand_by ? ' by ' + esc(r.original_in_hand_by) : ''}${r.original_in_hand_at ? ' on ' + esc(r.original_in_hand_at) : ''}</div>` : ''}
+        </div>
+        <button type="button" class="btn-original-toggle" data-entry-id="${esc(r.entry_id || '')}" data-bill-type="${esc(r.bill_type || activeTab)}" style="font-size:12px; padding:7px 12px; border-radius:6px; font-weight:700; cursor:pointer; ${originalState(r) === 'yes' ? 'background:#fff; color:#c2410c; border:1px solid #fdba74;' : 'background:#16a34a; color:#fff; border:none;'}">${originalState(r) === 'yes' ? 'Mark as copy only' : '✅ Mark original received'}</button>
       </div>
 
       ${row('Vendor Name', `<div style="display:inline-flex; align-items:center; gap:6px;"><span>${esc(r.vendor_name || '—')}</span> <button type="button" class="btn-edit-bill-date" data-entry-id="${r.entry_id || ''}" data-bill-type="${r.bill_type || activeTab}" style="font-size:11px; padding:2px 7px; border-radius:4px; border:1px solid #0284c7; background:#f0f9ff; cursor:pointer; color:#0284c7; font-weight:700;" title="Edit Vendor (Admin Protected)">✏️ Edit</button></div>`)}
@@ -6057,6 +6179,7 @@ function esc(v) {
           <td style="text-align:center; vertical-align:top; white-space:nowrap;">
             ${payBadge}
             ${overdue ? '<div style="font-size:9.5px; color:#b91c1c; font-weight:700; margin-top:3px;">Overdue</div>' : ''}
+            <div style="margin-top:4px;">${originalBadgeHtml(r)}</div>
           </td>
           <td style="text-align:center; vertical-align:top;">
             ${r.photo_link ? photoThumbHtml(r.photo_link) : '-'}
@@ -6259,6 +6382,9 @@ function esc(v) {
           if (key === 'payment_status') {
             const label = r[key] === 'paid' ? 'Paid' : r[key] === 'unpaid' ? 'Not Paid' : '-';
             return `<td>${label}${overdue ? '<span class="overdue-tag">Overdue</span>' : ''}</td>`;
+          }
+          if (key === 'original_in_hand') {
+            return `<td>${originalBadgeHtml(r)}</td>`;
           }
           if (key === 'gstin') {
             const g = (r[key] || '').trim();
@@ -8664,6 +8790,13 @@ function esc(v) {
           ${payTag}
         </div>
 
+        <div style="margin:8px 0 0 0;">
+          ${item.original_in_hand === true
+            ? '<span style="display:inline-flex; align-items:center; gap:4px; background:#dcfce7; color:#15803d; border:1px solid #86efac; padding:3px 9px; border-radius:6px; font-weight:800; font-size:11.5px;">📄 Original bill in hand (uploaded at office)</span>'
+            : item.original_in_hand === false
+              ? '<span style="display:inline-flex; align-items:center; gap:4px; background:#fff7ed; color:#c2410c; border:1px solid #fdba74; padding:3px 9px; border-radius:6px; font-weight:800; font-size:11.5px;">📷 Copy only — original not with us</span>'
+              : ''}
+        </div>
         <div style="margin:8px 0 10px 0;">
           ${hasPaidStamp ? `
             <div style="display:inline-flex; align-items:center; gap:6px; background:#ecfdf5; border:1px solid #10b981; color:#065f46; padding:5px 10px; border-radius:6px; font-weight:700; font-size:11.5px;">
